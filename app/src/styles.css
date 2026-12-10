@@ -1016,7 +1016,8 @@ body,
   border-left-color: var(--text);
 }
 
-.md-input .cm-editor .cm-selectionBackground {
+.md-input .cm-editor .cm-selectionBackground,
+.md-input .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
   background: var(--bg-row-active);
 }
 
