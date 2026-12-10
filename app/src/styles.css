@@ -1007,6 +1007,21 @@ body,
   line-height: 1.6;
 }
 
+.md-input .cm-editor .cm-gutters {
+  background: var(--bg-app);
+  color: var(--text-muted);
+  border-right: 0;
+}
+
+.md-input .cm-lineNumbers .cm-gutterElement {
+  padding-inline: 8px;
+}
+
+.md-input .cm-editor .cm-activeLineGutter {
+  background: transparent;
+  color: var(--text);
+}
+
 .md-input .cm-content {
   padding: 16px 16px;
   caret-color: var(--text);
@@ -1054,6 +1069,11 @@ body,
 
 .markdown-diagram-error {
   color: var(--danger);
+}
+
+.md-preview input[data-markdown-task] {
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .file-search-bar {

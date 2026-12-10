@@ -1,5 +1,5 @@
 import { EditorSelection, EditorState, Prec, type Text } from "@codemirror/state";
-import { drawSelection, EditorView, keymap, placeholder, type KeyBinding, type Panel } from "@codemirror/view";
+import { drawSelection, EditorView, highlightActiveLineGutter, keymap, lineNumbers, placeholder, type KeyBinding, type Panel } from "@codemirror/view";
 import { addCursorAbove, addCursorBelow, copyLineDown, copyLineUp, defaultKeymap,
   deleteLine, history, historyKeymap, indentWithTab, moveLineDown,
   moveLineUp, selectLine, simplifySelection } from "@codemirror/commands";
@@ -151,6 +151,7 @@ export function createMarkdownEditor(parent: HTMLElement, text: string, onChange
       extensions: [
         EditorState.allowMultipleSelections.of(true), EditorState.tabSize.of(2),
         EditorView.lineWrapping, EditorView.clickAddsSelectionRange.of((event) => event.altKey),
+        lineNumbers(), highlightActiveLineGutter(),
         drawSelection(), history(), search({ top: true, createPanel: createFindPanel }),
         Prec.high(keymap.of(bindings)),
         keymap.of([...historyKeymap, ...editingKeymap]),

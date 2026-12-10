@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { EditorView } from "@codemirror/view";
@@ -238,7 +238,7 @@ export function MarkdownEditor({
   const [exporting, setExporting] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [previewHtml, setPreviewHtml] = useState("");
+  const [preview, setPreview] = useState<ReturnType<typeof prepareMarkdownPreview>>();
   const editorHost = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
@@ -300,21 +300,38 @@ export function MarkdownEditor({
 
   useEffect(() => {
     if (mode === "edit") return;
-    const { html, diagrams } = prepareMarkdownPreview(text);
+    const next = prepareMarkdownPreview(text);
+    const { html, diagrams } = next;
     const controller = new AbortController();
     const { signal } = controller;
-    setPreviewHtml(html);
+    setPreview(next);
     const timer = setTimeout(async () => {
       const inlined = await window.api.inlineMarkdownImages(path, html).catch(() => html);
       if (signal.aborted) return;
       const rendered = await renderPreviewDiagrams(inlined, diagrams, signal).catch(() => inlined);
-      if (!signal.aborted) setPreviewHtml(rendered);
+      if (!signal.aborted && rendered !== html) setPreview({ ...next, html: rendered });
     }, diagrams.length ? 160 : 0);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
   }, [text, mode, path]);
+
+  const toggleTask = (event: MouseEvent<HTMLDivElement>) => {
+    const checkbox = event.target;
+    if (!(checkbox instanceof HTMLInputElement) || checkbox.type !== "checkbox") return;
+    const position = preview?.tasks.get(checkbox.dataset.markdownTask ?? "");
+    const view = editor.current;
+    if (position === undefined || !view) return;
+    if (view.state.doc.toString() !== preview?.source) {
+      event.preventDefault();
+      return;
+    }
+    view.dispatch({
+      changes: { from: position, to: position + 1, insert: checkbox.checked ? "x" : " " },
+      userEvent: "input.task",
+    });
+  };
 
   const selection = () => {
     const view = editor.current;
@@ -567,7 +584,8 @@ export function MarkdownEditor({
         {mode !== "edit" && (
           <div
             className="md-preview markdown-body"
-            dangerouslySetInnerHTML={{ __html: previewHtml }}
+            onClick={toggleTask}
+            dangerouslySetInnerHTML={{ __html: preview?.html ?? "" }}
           />
         )}
       </div>
