@@ -114,6 +114,13 @@ A tela é dividida em três áreas:
 
 > A busca rápida funciona mesmo com o editor de desenho em foco.
 
+Para localizar texto no conteúdo, pressione **`Ctrl + Shift + F`**
+(`Cmd + Shift + F` no macOS). O painel pesquisa notas Markdown, textos de
+desenhos e texto selecionável de PDFs na pasta de documentos. Use os filtros
+`Aa`, `ab` e `.*` para diferenciar maiúsculas e minúsculas, buscar palavras
+inteiras ou usar uma expressão regular. Cada resultado leva à linha, ao
+elemento do desenho ou à página do PDF.
+
 ---
 
 ## 4. Editor de desenho (Excalidraw)
@@ -133,8 +140,30 @@ formas, texto, setas, imagens, biblioteca de componentes, etc.
 Ao abrir um `.md`, você escreve em Markdown com pré-visualização do resultado.
 
 - **Autosave** igual ao dos desenhos.
+- **`Ctrl + F`** (`Cmd + F` no macOS) busca na nota aberta. Use `Enter` e
+  `Shift + Enter` para avançar ou voltar. O mesmo atalho busca no desenho ou
+  no texto selecionável do PDF ativo.
+- **Diagramas Mermaid** aparecem nos modos **Visualizar** e **Dividir** em
+  blocos de código marcados com `mermaid`.
 - **Exportar para PDF**: gera um PDF a partir da nota renderizada e permite
   escolher onde salvar.
+
+| Atalho no Windows e Linux | Ação |
+| --- | --- |
+| `Ctrl + D` | Selecionar a palavra atual ou acrescentar a próxima ocorrência |
+| `Ctrl + Shift + L` | Selecionar todas as ocorrências do trecho |
+| `Alt + clique` | Adicionar um cursor |
+| `Ctrl + Alt + ↑/↓` no Windows, `Shift + Alt + ↑/↓` no Linux | Adicionar um cursor acima ou abaixo |
+| `Esc` | Fechar a busca ou voltar para um cursor |
+| `Ctrl + L` | Selecionar a linha |
+| `Alt + ↑/↓` | Mover linhas |
+| `Shift + Alt + ↑/↓` no Windows, `Ctrl + Shift + Alt + ↑/↓` no Linux | Duplicar linhas |
+| `Ctrl + Shift + K` | Excluir linhas |
+| `Tab` / `Shift + Tab` | Aumentar ou reduzir o recuo |
+| `Ctrl + Z` / `Ctrl + Y` | Desfazer ou refazer |
+
+No macOS, use `Cmd` para os atalhos com `Ctrl`, `Option` no lugar de `Alt`,
+`Option + Cmd + ↑/↓` para acrescentar cursores e `Cmd + Shift + Z` para refazer.
 
 ---
 

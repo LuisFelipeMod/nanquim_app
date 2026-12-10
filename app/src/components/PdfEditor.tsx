@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Excalidraw } from "@excalidraw/excalidraw";
-import * as pdfjsLib from "pdfjs-dist";
-// Worker do pdf.js servido pelo próprio bundle (CSP: worker-src 'self').
-import PdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = PdfWorkerUrl;
+import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import { CANVAS_SEARCH_TAB, DEFAULT_SIDEBAR } from "@excalidraw/common";
+import { loadPdf } from "../pdfText";
+import type { SearchResult } from "../search";
+import { PdfFind } from "./PdfFind";
 
 // Escala lógica das páginas na cena (1 = 72dpi). Acima disso ocupam mais
 // espaço/ficam maiores; o raster é gerado em resolução ainda maior para nitidez.
@@ -28,13 +28,6 @@ export type AnnotScene = {
 };
 
 type BuiltPdf = { elements: any[]; files: Record<string, any> };
-
-function base64ToUint8(base64: string): Uint8Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
 
 /** Elemento de imagem "travado" (não editável) para uma página do PDF. */
 function makePageElement(
@@ -81,12 +74,12 @@ function makePageElement(
 
 /** Renderiza cada página do PDF numa imagem e monta os elementos travados. */
 async function renderPdf(base64: string): Promise<BuiltPdf> {
-  const doc = await pdfjsLib.getDocument({ data: base64ToUint8(base64) })
-    .promise;
+  const task = loadPdf(base64);
   const elements: any[] = [];
   const files: Record<string, any> = {};
   let y = 0;
   try {
+    const doc = await task.promise;
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i);
       const display = page.getViewport({ scale: DISPLAY_SCALE });
@@ -98,7 +91,7 @@ async function renderPdf(base64: string): Promise<BuiltPdf> {
       canvas.height = Math.ceil(raster.height);
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("Canvas 2D indisponível");
-      await page.render({ canvas, canvasContext: ctx, viewport: raster })
+      await page.render({ canvasContext: ctx, viewport: raster })
         .promise;
       const dataURL = canvas.toDataURL("image/png");
 
@@ -117,7 +110,7 @@ async function renderPdf(base64: string): Promise<BuiltPdf> {
       page.cleanup();
     }
   } finally {
-    doc.destroy();
+    await task.destroy();
   }
   return { elements, files };
 }
@@ -129,6 +122,8 @@ type Props = {
   /** Anotações previamente salvas (sidecar), ou null na primeira abertura. */
   initialAnnots: AnnotScene | null;
   theme: "light" | "dark";
+  findRequest?: number;
+  reveal?: SearchResult;
   /** Chamado a cada alteração, já sem as páginas do PDF (só anotações). */
   onChange: (scene: AnnotScene) => void;
 };
@@ -138,11 +133,17 @@ export function PdfEditor({
   pdfBase64,
   initialAnnots,
   theme,
+  findRequest,
+  reveal,
   onChange,
 }: Props) {
   const [pdf, setPdf] = useState<BuiltPdf | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const apiRef = useRef<any>(null);
+  const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const pendingPage = useRef<number | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findReveal, setFindReveal] = useState<SearchResult>();
 
   // mantém o callback atual acessível sem quebrar a estabilidade das props do
   // <Excalidraw> (o componente é memoizado com comparação rasa)
@@ -165,9 +166,40 @@ export function PdfEditor({
     };
   }, [pdfBase64]);
 
-  const handleApi = useCallback((api: any) => {
+  const applyPageNavigation = useCallback(() => {
+    const api = apiRef.current;
+    if (!api || api.isDestroyed || pendingPage.current === null) return;
+    const id = `${PAGE_ID_PREFIX}${pendingPage.current - 1}`;
+    if (!api.getSceneElements().some((element) => element.id === id)) return;
+    pendingPage.current = null;
+    api.setViewport({ target: id, fit: "scale-down", offsets: { ui: true } });
+  }, []);
+
+  const navigatePage = useCallback((page: number) => {
+    pendingPage.current = page;
+    applyPageNavigation();
+  }, [applyPageNavigation]);
+
+  const handleApi = useCallback((api: ExcalidrawImperativeAPI | null) => {
     apiRef.current = api;
   }, []);
+
+  useEffect(() => {
+    if (findRequest !== undefined) setFindOpen(true);
+  }, [findRequest]);
+
+  useEffect(() => {
+    if (reveal?.target.kind !== "pdf") return;
+    navigatePage(reveal.target.page);
+    setFindReveal(reveal);
+    setFindOpen(true);
+  }, [reveal, navigatePage]);
+
+  const closeFind = () => {
+    setFindOpen(false);
+    setFindReveal(undefined);
+    host.current?.querySelector<HTMLElement>(".excalidraw")?.focus();
+  };
 
   // separa as anotações do usuário das páginas do PDF antes de propagar
   const handleChange = useCallback(
@@ -184,8 +216,9 @@ export function PdfEditor({
         appState,
         files: annotFiles,
       });
+      applyPageNavigation();
     },
-    [],
+    [applyPageNavigation],
   );
 
   const initialData = useMemo(() => {
@@ -224,13 +257,22 @@ export function PdfEditor({
   }
 
   return (
-    <Excalidraw
-      key={path}
-      onExcalidrawAPI={handleApi}
-      theme={theme}
-      langCode="pt-BR"
-      initialData={initialData}
-      onChange={handleChange}
-    />
+    <div className="pdf-editor" ref={host}>
+      {findOpen && <PdfFind base64={pdfBase64} focusRequest={findRequest} reveal={findReveal}
+        onPage={navigatePage} onClose={closeFind} onSearchAnnotations={() => {
+          closeFind();
+          apiRef.current?.toggleSidebar({ name: DEFAULT_SIDEBAR.name, tab: CANVAS_SEARCH_TAB, force: true });
+        }} />}
+      <div className="pdf-canvas">
+        <Excalidraw
+          key={path}
+          onExcalidrawAPI={handleApi}
+          theme={theme}
+          langCode="pt-BR"
+          initialData={initialData}
+          onChange={handleChange}
+        />
+      </div>
+    </div>
   );
 }

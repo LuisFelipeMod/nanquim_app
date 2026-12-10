@@ -1,6 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
+import { EditorView } from "@codemirror/view";
+import { openSearchPanel } from "@codemirror/search";
+import { createMarkdownEditor } from "../markdownEditing";
+import { prepareMarkdownPreview, renderPreviewDiagrams } from "../markdownPreview";
+import type { SearchResult } from "../search";
 
 type Mode = "edit" | "split" | "preview";
 
@@ -8,6 +13,8 @@ type MarkdownEditorProps = {
   /** Chave única do arquivo — o componente é remontado (key) a cada troca. */
   path: string;
   initialText: string;
+  findRequest?: number;
+  reveal?: SearchResult;
   onChange: (text: string) => void;
   /** Recebe o HTML já estilizado para exportação; resolve quando concluído. */
   onExportPdf: (html: string, title: string) => void | Promise<void>;
@@ -221,6 +228,8 @@ function buildPdfDocument(bodyHtml: string, title: string): string {
 export function MarkdownEditor({
   path,
   initialText,
+  findRequest,
+  reveal,
   onChange,
   onExportPdf,
 }: MarkdownEditorProps) {
@@ -230,28 +239,58 @@ export function MarkdownEditor({
   const [attaching, setAttaching] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [previewHtml, setPreviewHtml] = useState("");
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const textRef = useRef(text);
-  const modeRef = useRef(mode);
-  const selRef = useRef({ start: initialText.length, end: initialText.length });
-  const pendingSel = useRef<{ start: number; end: number } | null>(null);
-  textRef.current = text;
-  modeRef.current = mode;
-
-  useEffect(() => {
-    if (mode !== "preview") textareaRef.current?.focus();
-  }, [mode]);
+  const editorHost = useRef<HTMLDivElement>(null);
+  const editor = useRef<EditorView | null>(null);
+  const onChangeRef = useRef(onChange);
+  const initial = useRef(initialText);
+  const handledFind = useRef<number>(undefined);
+  const handledReveal = useRef<SearchResult>(undefined);
+  onChangeRef.current = onChange;
 
   useLayoutEffect(() => {
-    const sel = pendingSel.current;
-    if (!sel || mode === "preview") return;
-    const ta = textareaRef.current;
-    if (!ta) return;
-    pendingSel.current = null;
-    ta.focus();
-    ta.setSelectionRange(sel.start, sel.end);
-    selRef.current = sel;
-  }, [text, mode]);
+    if (!editorHost.current) return;
+    const view = createMarkdownEditor(editorHost.current, initial.current, (value) => {
+      setText(value);
+      onChangeRef.current(value);
+    });
+    editor.current = view;
+    return () => {
+      editor.current = null;
+      view.destroy();
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const view = editor.current;
+    if (!view) return;
+    const showFind = findRequest !== undefined && findRequest !== handledFind.current;
+    const showResult = reveal?.target.kind === "markdown" && reveal !== handledReveal.current;
+    if (mode === "preview") {
+      if (showFind || showResult) setMode("split");
+      return;
+    }
+    if (showResult && reveal.target.kind === "markdown") {
+      handledReveal.current = reveal;
+      const { line, column, length, found } = reveal.target;
+      const doc = view.state.doc;
+      if (line <= doc.lines) {
+        const sourceLine = doc.line(line);
+        const from = Math.min(sourceLine.to, sourceLine.from + column - 1);
+        const to = doc.sliceString(from, from + length) === found ? from + length : from;
+        view.dispatch({ selection: { anchor: from, head: to },
+          effects: EditorView.scrollIntoView(from, { y: "center" }) });
+      }
+      view.focus();
+    }
+    if (showFind) {
+      handledFind.current = findRequest;
+      openSearchPanel(view);
+    }
+  }, [findRequest, reveal, mode]);
+
+  useEffect(() => {
+    if (mode !== "preview" && document.activeElement === document.body) editor.current?.focus();
+  }, [mode]);
 
   useEffect(() => {
     if (!notice) return;
@@ -261,62 +300,51 @@ export function MarkdownEditor({
 
   useEffect(() => {
     if (mode === "edit") return;
-    const rendered = renderMarkdown(text);
-    setPreviewHtml(rendered);
-    let cancelled = false;
-    window.api
-      .inlineMarkdownImages(path, rendered)
-      .then((inlined) => {
-        if (!cancelled) setPreviewHtml(inlined);
-      })
-      .catch(() => {
-        if (!cancelled) setPreviewHtml(rendered);
-      });
+    const { html, diagrams } = prepareMarkdownPreview(text);
+    const controller = new AbortController();
+    const { signal } = controller;
+    setPreviewHtml(html);
+    const timer = setTimeout(async () => {
+      const inlined = await window.api.inlineMarkdownImages(path, html).catch(() => html);
+      if (signal.aborted) return;
+      const rendered = await renderPreviewDiagrams(inlined, diagrams, signal).catch(() => inlined);
+      if (!signal.aborted) setPreviewHtml(rendered);
+    }, diagrams.length ? 160 : 0);
     return () => {
-      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
     };
   }, [text, mode, path]);
 
-  const rememberSelection = () => {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    selRef.current = { start: ta.selectionStart, end: ta.selectionEnd };
-  };
-
-  const handleInput = (value: string) => {
-    setText(value);
-    onChange(value);
-  };
-
   const selection = () => {
-    const current = textRef.current;
-    const ta = textareaRef.current;
-    if (ta && modeRef.current !== "preview") {
-      return { text: current, start: ta.selectionStart, end: ta.selectionEnd };
-    }
-    return {
-      text: current,
-      start: Math.min(selRef.current.start, current.length),
-      end: Math.min(selRef.current.end, current.length),
-    };
+    const view = editor.current;
+    if (!view) return { text: "", start: 0, end: 0 };
+    const { from, to } = view.state.selection.main;
+    return { text: view.state.doc.toString(), start: from, end: to };
   };
 
   const commit = (next: Edit) => {
-    pendingSel.current = { start: next.start, end: next.end };
-    selRef.current = { start: next.start, end: next.end };
-    if (modeRef.current === "preview") setMode("split");
-    if (next.text !== textRef.current) {
-      textRef.current = next.text;
-      setText(next.text);
-      onChange(next.text);
-      return;
+    const view = editor.current;
+    if (!view) return;
+    const current = view.state.doc.toString();
+    let from = 0;
+    while (from < current.length && current[from] === next.text[from]) from++;
+    let to = current.length;
+    let nextEnd = next.text.length;
+    while (to > from && nextEnd > from && current[to - 1] === next.text[nextEnd - 1]) {
+      to--;
+      nextEnd--;
     }
-    const ta = textareaRef.current;
-    if (ta && modeRef.current !== "preview") {
-      pendingSel.current = null;
-      ta.focus();
-      ta.setSelectionRange(next.start, next.end);
-    }
+    view.dispatch({
+      changes: current !== next.text ? { from, to, insert: next.text.slice(from, nextEnd) } : undefined,
+      selection: { anchor: next.start, head: next.end },
+      scrollIntoView: true,
+      userEvent: "input",
+    });
+    if (mode === "preview") {
+      setMode("split");
+      requestAnimationFrame(() => { if (editor.current === view) view.focus(); });
+    } else view.focus();
   };
 
   const run = (edit: (text: string, start: number, end: number) => Edit) => {
@@ -331,8 +359,8 @@ export function MarkdownEditor({
     setNotice(null);
     try {
       const attached = await window.api.attachMarkdownImage(path);
-      if (!attached) return;
-      const latest = textRef.current;
+      if (!attached || !editor.current) return;
+      const latest = editor.current.state.doc.toString();
       const s = current === latest ? start : Math.min(start, latest.length);
       const e = current === latest ? end : Math.min(end, latest.length);
       const snippet = markdownImage(attached.alt, attached.src);
@@ -469,7 +497,10 @@ export function MarkdownEditor({
             <button
               key={m}
               className={mode === m ? "selected" : ""}
-              onClick={() => setMode(m)}
+              onClick={() => {
+                setMode(m);
+                if (m !== "preview") requestAnimationFrame(() => editor.current?.focus());
+              }}
             >
               {m === "edit" ? "Editar" : m === "split" ? "Dividir" : "Visualizar"}
             </button>
@@ -532,22 +563,7 @@ export function MarkdownEditor({
         {notice && <span className="md-insert-notice">{notice}</span>}
       </div>
       <div className={`md-panes ${mode}`}>
-        {mode !== "preview" && (
-          <textarea
-            ref={textareaRef}
-            className="md-input"
-            value={text}
-            spellCheck={false}
-            placeholder="# Escreva em Markdown…"
-            onChange={(e) => {
-              handleInput(e.target.value);
-              rememberSelection();
-            }}
-            onSelect={rememberSelection}
-            onKeyUp={rememberSelection}
-            onMouseUp={rememberSelection}
-          />
-        )}
+        <div ref={editorHost} className="md-input" hidden={mode === "preview"} />
         {mode !== "edit" && (
           <div
             className="md-preview markdown-body"

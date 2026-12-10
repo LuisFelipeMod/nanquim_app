@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fileIcon, stripExt, type TreeNode } from "../types";
+import { fileIcon, flattenFiles, stripExt, type TreeNode } from "../types";
 
 /** Teto de resultados exibidos: além disso a lista deixa de ser útil. */
 const MAX_RESULTS = 50;
@@ -20,19 +20,6 @@ type QuickOpenProps = {
   onSelect: (path: string) => void;
   onClose: () => void;
 };
-
-/** Percorre a árvore em profundidade e devolve só os arquivos. */
-function flattenFiles(tree: TreeNode[]): TreeNode[] {
-  const files: TreeNode[] = [];
-  const walk = (nodes: TreeNode[]) => {
-    for (const node of nodes) {
-      if (node.type === "folder") walk(node.children ?? []);
-      else files.push(node);
-    }
-  };
-  walk(tree);
-  return files;
-}
 
 /**
  * Casamento fuzzy por subsequência: cada caractere da query precisa aparecer

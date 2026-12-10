@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("api", {
   chooseDir: () => ipcRenderer.invoke("dir:choose"),
   resetDir: () => ipcRenderer.invoke("dir:reset"),
   readFile: (rel) => ipcRenderer.invoke("fs:read", rel),
+  readSearchFile: (workspace, rel) => ipcRenderer.invoke("fs:search-read", workspace, rel),
   readBinary: (rel) => ipcRenderer.invoke("fs:read-binary", rel),
   writeFile: (rel, content) => ipcRenderer.invoke("fs:write", rel, content),
   createFile: (dirRel, kind) =>

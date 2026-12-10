@@ -12,6 +12,10 @@ import { TabBar } from "./components/TabBar";
 import { MarkdownEditor } from "./components/MarkdownEditor";
 import { PdfEditor, type AnnotScene } from "./components/PdfEditor";
 import { QuickOpen } from "./components/QuickOpen";
+import { WorkspaceSearch } from "./components/WorkspaceSearch";
+import { CANVAS_SEARCH_TAB, CLASSES, DEFAULT_SIDEBAR } from "@excalidraw/common";
+import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import { drawingText, type SearchResult } from "./search";
 import {
   fileKind,
   type FileKind,
@@ -122,6 +126,18 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(systemTheme);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [quickOpenOpen, setQuickOpenOpen] = useState(false);
+  const [workspaceSearchOpen, setWorkspaceSearchOpen] = useState(false);
+  const [searchFocus, setSearchFocus] = useState(0);
+  const [searchRevision, setSearchRevision] = useState(0);
+  const [fileFind, setFileFind] = useState<{ path: string; request: number }>();
+  const fileFindRequest = useRef(0);
+  const [searchReveal, setSearchReveal] = useState<SearchResult>();
+  const pendingDrawingReveal = useRef<SearchResult>(undefined);
+  const openRequest = useRef(0);
+  const workspaceEpoch = useRef(0);
+  const workspaceSearchOpenRef = useRef(workspaceSearchOpen);
+  workspaceSearchOpenRef.current = workspaceSearchOpen;
+  const editorHost = useRef<HTMLDivElement>(null);
   const [dirInfo, setDirInfo] = useState<{
     path: string;
     isDefault: boolean;
@@ -162,20 +178,6 @@ export default function App() {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
-  // Ctrl/Cmd+P abre a busca rápida de arquivos. Escuta na fase de captura para
-  // pegar o atalho antes dos handlers do editor (canvas do Excalidraw etc.).
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
-      if (e.key.toLowerCase() !== "p") return;
-      e.preventDefault();
-      e.stopPropagation();
-      setQuickOpenOpen(true);
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, []);
-
   const scenes = useRef(new Map<string, Scene>());
   // documentos markdown abertos: texto atual e último texto salvo
   const mdDocs = useRef(new Map<string, { text: string; savedText: string }>());
@@ -201,9 +203,75 @@ export default function App() {
   }, [autoSync]);
 
   // biblioteca global de shapes, compartilhada entre todos os arquivos
-  const excalidrawApi = useRef<any>(null);
+  const excalidrawApi = useRef<ExcalidrawImperativeAPI | null>(null);
   const library = useRef<any[]>([]);
   const [libraryLoaded, setLibraryLoaded] = useState(false);
+
+  const showWorkspaceSearch = useCallback(() => {
+    setSidebarOpen(true);
+    setQuickOpenOpen(false);
+    setWorkspaceSearchOpen(true);
+    setSearchFocus((focus) => focus + 1);
+  }, []);
+
+  const closeWorkspaceSearch = () => {
+    setWorkspaceSearchOpen(false);
+    editorHost.current?.querySelector<HTMLElement>(".cm-content, .excalidraw")?.focus();
+  };
+
+  // Capture these shortcuts before the active canvas handles keyboard input.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return;
+      const key = event.key.toLowerCase();
+      if (key === "p" && !event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        setQuickOpenOpen(true);
+        return;
+      }
+      if (key !== "f" || settingsOpen) return;
+      if (event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        showWorkspaceSearch();
+        return;
+      }
+      if (!activePath || quickOpenOpen) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (fileKind(activePath) !== "excalidraw") {
+        setFileFind({ path: activePath, request: ++fileFindRequest.current });
+        return;
+      }
+      const api = excalidrawApi.current;
+      if (api?.getAppState().openDialog) return;
+      const input = editorHost.current?.querySelector<HTMLInputElement>(`.${CLASSES.SEARCH_MENU_INPUT_WRAPPER} input`);
+      if (input) { input.focus(); input.select(); }
+      else api?.toggleSidebar({ name: DEFAULT_SIDEBAR.name, tab: CANVAS_SEARCH_TAB, force: true });
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [activePath, quickOpenOpen, settingsOpen, showWorkspaceSearch]);
+
+  const readOpenSearchDocument = useCallback((path: string) => {
+    const doc = mdDocs.current.get(path);
+    if (doc) return doc.text;
+    const scene = scenes.current.get(path);
+    return scene ? drawingText(scene.elements) : undefined;
+  }, []);
+
+  const revealDrawing = useCallback(() => {
+    const result = pendingDrawingReveal.current;
+    const api = excalidrawApi.current;
+    if (!result || result.path !== activePathRef.current || result.target.kind !== "excalidraw" ||
+        !api || api.isDestroyed) return;
+    const id = result.target.elementId;
+    if (!api.getSceneElements().some((element) => element.id === id)) return;
+    pendingDrawingReveal.current = undefined;
+    api.setViewport({ target: id, fit: "scale-down", offsets: { ui: true } });
+    editorHost.current?.querySelector<HTMLElement>(".excalidraw")?.focus();
+  }, []);
 
   const toast = useCallback((text: string) => {
     const id = Date.now() + Math.random();
@@ -213,7 +281,9 @@ export default function App() {
 
   const refreshTree = useCallback(async () => {
     try {
-      setTree(await window.api.getTree());
+      const epoch = workspaceEpoch.current;
+      const next = await window.api.getTree();
+      if (epoch === workspaceEpoch.current) setTree(next);
     } catch (err: any) {
       toast(`Erro ao ler uploads: ${err?.message ?? err}`);
     }
@@ -555,6 +625,9 @@ export default function App() {
       if (!path) return;
       const scene = scenes.current.get(path);
       if (!scene) return;
+      if (workspaceSearchOpenRef.current && scene.elements !== elements) {
+        setSearchRevision((revision) => revision + 1);
+      }
       scene.elements = elements;
       scene.appState = appState;
       scene.files = files;
@@ -566,8 +639,9 @@ export default function App() {
           : tabs,
       );
       scheduleSave(path);
+      revealDrawing();
     },
-    [scheduleSave],
+    [scheduleSave, revealDrawing],
   );
 
   const handleMarkdownChange = useCallback(
@@ -575,6 +649,7 @@ export default function App() {
       const doc = mdDocs.current.get(path);
       if (!doc) return;
       doc.text = text;
+      if (workspaceSearchOpenRef.current) setSearchRevision((revision) => revision + 1);
       setTabs((tabs) =>
         tabs.some((t) => t.path === path && t.status === "saved")
           ? tabs.map((t) => (t.path === path ? { ...t, status: "dirty" } : t))
@@ -642,12 +717,19 @@ export default function App() {
 
   const openFile = useCallback(
     async (path: string) => {
+      const request = ++openRequest.current;
+      const epoch = workspaceEpoch.current;
+      setFileFind(undefined);
+      setSearchReveal(undefined);
+      const activate = () => {
+        if (request === openRequest.current && epoch === workspaceEpoch.current) setActivePath(path);
+      };
       if (
         scenes.current.has(path) ||
         mdDocs.current.has(path) ||
         pdfDocs.current.has(path)
       ) {
-        setActivePath(path);
+        activate();
         return;
       }
 
@@ -658,6 +740,8 @@ export default function App() {
             window.api.readBinary(path),
             window.api.readPdfAnnots(path),
           ]);
+          if (epoch !== workspaceEpoch.current) return;
+          if (pdfDocs.current.has(path)) { activate(); return; }
           let initialAnnots: AnnotScene | null = null;
           if (annotJson) {
             const parsed = JSON.parse(annotJson);
@@ -689,9 +773,9 @@ export default function App() {
             ...tabs,
             { path, name: baseName(path), status: "saved" },
           ]);
-          setActivePath(path);
+          activate();
         } catch (err: any) {
-          toast(`Erro ao abrir "${baseName(path)}": ${err?.message ?? err}`);
+          if (epoch === workspaceEpoch.current) toast(`Erro ao abrir "${baseName(path)}": ${err?.message ?? err}`);
         }
         return;
       }
@@ -700,20 +784,24 @@ export default function App() {
       if (fileKind(path) === "markdown") {
         try {
           const text = await window.api.readFile(path);
+          if (epoch !== workspaceEpoch.current) return;
+          if (mdDocs.current.has(path)) { activate(); return; }
           mdDocs.current.set(path, { text, savedText: text });
           setTabs((tabs) => [
             ...tabs,
             { path, name: baseName(path), status: "saved" },
           ]);
-          setActivePath(path);
+          activate();
         } catch (err: any) {
-          toast(`Erro ao abrir "${baseName(path)}": ${err?.message ?? err}`);
+          if (epoch === workspaceEpoch.current) toast(`Erro ao abrir "${baseName(path)}": ${err?.message ?? err}`);
         }
         return;
       }
 
       try {
         const raw = await window.api.readFile(path);
+        if (epoch !== workspaceEpoch.current) return;
+        if (scenes.current.has(path)) { activate(); return; }
         const data = JSON.parse(raw);
         const elements = data.elements ?? [];
         const appState = data.appState ?? {};
@@ -729,13 +817,27 @@ export default function App() {
           ...tabs,
           { path, name: baseName(path), status: "saved" },
         ]);
-        setActivePath(path);
+        activate();
       } catch (err: any) {
-        toast(`Erro ao abrir "${baseName(path)}": ${err?.message ?? err}`);
+        if (epoch === workspaceEpoch.current) toast(`Erro ao abrir "${baseName(path)}": ${err?.message ?? err}`);
       }
     },
     [toast],
   );
+
+  const selectSearchResult = useCallback(async (result: SearchResult) => {
+    const request = openRequest.current + 1;
+    await openFile(result.path);
+    if (request !== openRequest.current) return;
+    setSearchReveal({ ...result });
+  }, [openFile]);
+
+  useEffect(() => {
+    if (searchReveal?.target.kind === "excalidraw" && searchReveal.path === activePath) {
+      pendingDrawingReveal.current = searchReveal;
+      revealDrawing();
+    } else pendingDrawingReveal.current = undefined;
+  }, [searchReveal, activePath, revealDrawing]);
 
   const closeTab = useCallback(
     async (path: string) => {
@@ -750,6 +852,8 @@ export default function App() {
       mdDocs.current.delete(path);
       pdfDocs.current.delete(path);
       saveTimers.current.delete(path);
+      setFileFind((find) => find?.path === path ? undefined : find);
+      setSearchReveal((reveal) => reveal?.path === path ? undefined : reveal);
       setTabs((tabs) => {
         const idx = tabs.findIndex((t) => t.path === path);
         const next = tabs.filter((t) => t.path !== path);
@@ -978,6 +1082,11 @@ export default function App() {
    */
   const applyDirChange = useCallback(
     async (info: { path: string; isDefault: boolean }) => {
+      ++workspaceEpoch.current;
+      ++openRequest.current;
+      setTree([]);
+      setFileFind(undefined);
+      setSearchReveal(undefined);
       for (const timer of saveTimers.current.values()) clearTimeout(timer);
       saveTimers.current.clear();
       scenes.current.clear();
@@ -1029,7 +1138,7 @@ export default function App() {
 
   // callbacks estáveis: o memo do <Excalidraw> compara props rasamente,
   // arrows inline aqui causariam re-render (e loop com onChange) a cada render
-  const handleExcalidrawApi = useCallback((api: any) => {
+  const handleExcalidrawApi = useCallback((api: ExcalidrawImperativeAPI | null) => {
     excalidrawApi.current = api;
   }, []);
 
@@ -1042,6 +1151,14 @@ export default function App() {
           onClick={() => setSidebarOpen((v) => !v)}
         >
           ☰
+        </button>
+        <button
+          className="icon-btn"
+          title="Buscar nos arquivos (Ctrl/Cmd+Shift+F)"
+          aria-label="Buscar nos arquivos"
+          onClick={showWorkspaceSearch}
+        >
+          <span className="search-icon" aria-hidden="true" />
         </button>
         <button
           className="icon-btn"
@@ -1113,7 +1230,12 @@ export default function App() {
         <TabBar
           tabs={tabs}
           activePath={activePath}
-          onSelect={setActivePath}
+          onSelect={(path) => {
+            ++openRequest.current;
+            setFileFind(undefined);
+            setSearchReveal(undefined);
+            setActivePath(path);
+          }}
           onClose={closeTab}
           onCloseOthers={closeOthers}
           onCloseAll={closeAll}
@@ -1144,7 +1266,11 @@ export default function App() {
         </div>
       </div>
       <div className="body">
-        {sidebarOpen && (
+        {sidebarOpen && (workspaceSearchOpen ? (
+          <WorkspaceSearch tree={tree} workspace={dirInfo?.path} focusRequest={searchFocus}
+            revision={searchRevision} readOpen={readOpenSearchDocument}
+            onSelect={selectSearchResult} onClose={closeWorkspaceSearch} />
+        ) : (
           <Sidebar
             tree={tree}
             activePath={activePath}
@@ -1159,13 +1285,15 @@ export default function App() {
             onDelete={handleDelete}
             onDuplicate={handleDuplicate}
           />
-        )}
-        <div className="editor">
+        ))}
+        <div className="editor" ref={editorHost}>
           {activePath && activeMd ? (
             <MarkdownEditor
               key={activePath}
               path={activePath}
               initialText={activeMd.text}
+              findRequest={fileFind?.path === activePath ? fileFind.request : undefined}
+              reveal={searchReveal?.path === activePath ? searchReveal : undefined}
               onChange={(text) => handleMarkdownChange(activePath, text)}
               onExportPdf={(html) => handleExportPdf(activePath, html)}
             />
@@ -1174,6 +1302,8 @@ export default function App() {
               key={activePath}
               path={activePath}
               pdfBase64={activePdf.base64}
+              findRequest={fileFind?.path === activePath ? fileFind.request : undefined}
+              reveal={searchReveal?.path === activePath ? searchReveal : undefined}
               initialAnnots={activePdf.initialAnnots}
               theme={theme}
               onChange={(scene) => handlePdfChange(activePath, scene)}

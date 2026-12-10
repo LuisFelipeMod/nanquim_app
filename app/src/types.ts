@@ -5,6 +5,10 @@ export type TreeNode = {
   children?: TreeNode[];
 };
 
+export function flattenFiles(tree: TreeNode[]): TreeNode[] {
+  return tree.flatMap((node) => node.type === "folder" ? flattenFiles(node.children ?? []) : [node]);
+}
+
 /** Tipo de arquivo suportado no editor. */
 export type FileKind = "excalidraw" | "markdown" | "pdf";
 
@@ -79,6 +83,8 @@ export type ElectronAPI = {
   chooseDir: () => Promise<DirInfo | null>;
   resetDir: () => Promise<DirInfo>;
   readFile: (rel: string) => Promise<string>;
+  /** Lê um documento da pasta pesquisada, em base64 para PDF e UTF-8 para texto. */
+  readSearchFile: (workspace: string, rel: string) => Promise<string>;
   /** Lê um arquivo binário (ex.: PDF) e devolve o conteúdo em base64. */
   readBinary: (rel: string) => Promise<string>;
   writeFile: (rel: string, content: string) => Promise<void>;

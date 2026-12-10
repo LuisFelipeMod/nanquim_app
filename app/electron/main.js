@@ -361,6 +361,24 @@ function registerIpc() {
 
   ipcMain.handle("fs:read", (_e, rel) => fsp.readFile(safePath(rel), "utf8"));
 
+  ipcMain.handle("fs:search-read", async (_e, workspace, rel) => {
+    if (workspace !== uploadsRoot) throw new Error("A pasta de documentos mudou");
+    if (typeof rel !== "string" || path.isAbsolute(rel) ||
+        (path.sep === "\\" && rel.includes("\\")) ||
+        rel.split("/").some((part) => !part || part.startsWith(".")) ||
+        !/\.(md|excalidraw|pdf)$/.test(rel)) {
+      throw new Error("Caminho de pesquisa inválido");
+    }
+    const abs = safePath(rel);
+    const [root, file] = await Promise.all([fsp.realpath(workspace), fsp.realpath(abs)]);
+    const relative = path.relative(root, file);
+    if (workspace !== uploadsRoot || relative.split(path.sep).join("/") !== rel ||
+        !(await fsp.stat(file)).isFile()) {
+      throw new Error("Arquivo fora da pasta de pesquisa");
+    }
+    return fsp.readFile(file, rel.endsWith(".pdf") ? "base64" : "utf8");
+  });
+
   // conteúdo binário (PDF) em base64 — usado pelo visualizador de PDF
   ipcMain.handle("fs:read-binary", async (_e, rel) => {
     const buf = await fsp.readFile(safePath(rel));

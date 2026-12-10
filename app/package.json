@@ -1,6 +1,6 @@
 {
   "name": "nanquim",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Nanquim — gerenciador e editor de desenhos Excalidraw e notas Markdown",
   "author": "Luis Modesto <luisgmodesto12@gmail.com>",
@@ -21,8 +21,13 @@
     "dist:all": "npm run build && electron-builder -mwl"
   },
   "dependencies": {
+    "@codemirror/commands": "6.10.4",
+    "@codemirror/search": "6.7.2",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.38.1",
     "dompurify": "^3.4.12",
     "marked": "^18.0.6",
+    "mermaid": "11.17.2",
     "pdfjs-dist": "^4.10.38",
     "react": "19.0.0",
     "react-dom": "19.0.0"
